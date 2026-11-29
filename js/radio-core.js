@@ -86,7 +86,7 @@
     // pool[tipo] = i brani; gruppi[tipo] = per ogni titolo, le sue varianti ("Titolo (1)", "Titolo (2)"…)
     const pool = {}, gruppi = {};
     for (const t of radio.tracks) {
-      if (t.r === 'scarto' || t.r === 'apertura' || t.c === 'sigla') continue;
+      if (t.off || t.r === 'scarto' || t.r === 'apertura' || t.c === 'sigla') continue;   // off = tolta dal programma «Scaletta»
       if (t.s === 'natale' && mese !== 12) continue;
       (pool[t.c] = pool[t.c] || []).push(t);
       const m = gruppi[t.c] || (gruppi[t.c] = new Map());
@@ -95,19 +95,21 @@
     }
     const chiavi = {};
     for (const c of Object.keys(gruppi)) chiavi[c] = [...gruppi[c].keys()];
-    const apertura = radio.tracks.find((t) => t.r === 'apertura') || null;
-    return { pool, gruppi, chiavi, apertura, voci: voci || {}, chiave: (radio.generated || '') + '|' + ((voci && voci.generated) || '') + '|' + mese };
+    const apertura = radio.tracks.find((t) => t.r === 'apertura' && !t.off) || null;
+    return { pool, gruppi, chiavi, apertura, seme: radio.seme || 0, voci: voci || {}, chiave: (radio.generated || '') + '|' + ((voci && voci.generated) || '') + '|' + mese };
   }
 
   // carry = gli ultimi brani della fascia prima ({c, g}): così un brano non torna subito dopo il cambio di programma
-  function simulaSlot(slot, dati, carry) {
-    const rng = rngDa(hash(slot.chiave));
+  // dalla = (solo dopo un cambio di scaletta) l'istante in cui la scaletta nuova prende il posto della vecchia, a metà fascia
+  function simulaSlot(slot, dati, carry, dalla) {
+    const inizio = dalla > slot.start ? dalla : slot.start;
+    const rng = rngDa(hash(slot.chiave + (dati.seme ? '|' + dati.seme : '')));   // seme = «Mescola l'ordine»
     const voci = dati.voci;
     const bags = {}, storia = {};                  // storia[tipo] = titoli suonati da ultimo, per tipo di musica
     (carry || []).forEach((x) => { (storia[x.c] = storia[x.c] || []).push(x.g); });
     let fiabeSuonate = 0;
     const items = [];
-    let t = slot.start;
+    let t = inizio;
 
     const scegliCat = (mix) => {
       const cats = Object.keys(mix).filter((c) => dati.pool[c] && dati.pool[c].length);
@@ -151,14 +153,18 @@
 
     for (let bs = slot.start; bs < slot.end; bs += 30 * MIN) {
       const be = Math.min(bs + 30 * MIN, slot.end);
+      if (be <= inizio) continue;                  // mezz'ore già coperte dalla scaletta di prima
       const p = parts(bs), allOra = p.mi === 0;
+      const aMeta = bs < inizio;                   // si entra a metà mezz'ora: niente voci di apertura
       t = Math.max(t, bs);
-      if (allOra) { voce(voci.sting, { tipo: 'sting', t: 'Radio ByMaffy' }, be); voce(voci.ora && voci.ora[p.h], { tipo: 'ora', t: 'L\'ora esatta' }, be); }
-      else voce(clipScelta(voci.id), { tipo: 'id', t: 'Radio ByMaffy' }, be);
-      if (bs === slot.start && slot.presentazione) voce(voci.prog && voci.prog[slot.id], { tipo: 'programma', t: slot.nome }, be);
-      if (bs === slot.start && slot.fiaba && dati.apertura) musica(dati.apertura, be);
+      if (!aMeta) {
+        if (allOra) { voce(voci.sting, { tipo: 'sting', t: 'Radio ByMaffy' }, be); voce(voci.ora && voci.ora[p.h], { tipo: 'ora', t: 'L\'ora esatta' }, be); }
+        else voce(clipScelta(voci.id), { tipo: 'id', t: 'Radio ByMaffy' }, be);
+        if (bs === slot.start && slot.presentazione) voce(voci.prog && voci.prog[slot.id], { tipo: 'programma', t: slot.nome }, be);
+        if (bs === slot.start && slot.fiaba && dati.apertura) musica(dati.apertura, be);
+      }
 
-      let dopoSigla = 0, notiziaFatta = !allOra;
+      let dopoSigla = 0, notiziaFatta = !allOra || aMeta;
       while (be - t >= 20000) {
         if (!notiziaFatta && t - bs >= 12 * MIN && voci.news && voci.news.length) {
           notiziaFatta = true;
@@ -192,9 +198,20 @@
         const carry = [];
         if (i > 0) { const prec = scaletta(slots, i - 1, mese); for (let j = prec.length - 1; j >= 0 && carry.length < 16; j--) if (prec[j].g) carry.unshift({ c: prec[j].c, g: prec[j].g }); }
         if (cacheSlot.size > 60) cacheSlot.delete(cacheSlot.keys().next().value);
-        cacheSlot.set(k, simulaSlot(slot, d, carry));
+        cacheSlot.set(k, componi(slot, d, carry));
       }
       return cacheSlot.get(k);
+    }
+    /* Dopo un «Invia» del programma «Scaletta» i dati portano radio.cambio = { da, dalle, ponte }:
+       il ponte sono i brani della scaletta di PRIMA (da 'da' fino a 'dalle', cioè la fine di quello in onda al momento
+       del passaggio); da 'dalle' in poi vale la scaletta nuova. Così nessun brano viene tagliato. */
+    function componi(slot, d, carry) {
+      const c = radio.cambio;
+      if (!c || !c.ponte || slot.end <= c.da || slot.start >= c.dalle) return simulaSlot(slot, d, carry);
+      const vecchi = c.ponte.filter((it) => it.ini >= slot.start && it.ini < slot.end);
+      if (slot.end <= c.dalle) return vecchi;
+      const dopo = carry.concat(vecchi.filter((x) => x.g).map((x) => ({ c: x.c, g: x.g }))).slice(-16);
+      return vecchi.concat(simulaSlot(slot, d, dopo, c.dalle));
     }
     function giorno(ms) { const p = parts(ms); return { p, slots: slotsDelGiorno(p.y, p.m, p.d) }; }
 
@@ -235,5 +252,21 @@
     return { adesso, ultimiBrani, ultimaNotizia, programmiDelGiorno, giorno };
   }
 
-  return { crea, parts, muroToEpoch, isVenerdiSanto, PROGRAMMI, NOMI_MUSICA, FADE_MS, hash };
+  /* Prepara il passaggio dalla scaletta 'vecchia' (un oggetto creato con crea) a una nuova:
+     'ora' = adesso, 'margine' = quanto aspettare prima del passaggio. Si passa alla fine di quello che andrà in onda in quel momento.
+     Nel ponte ci sono anche gli ultimi 25 minuti, per l'elenco «Appena suonato». */
+  function preparaCambio(vecchia, ora, margine) {
+    const bersaglio = ora + (margine || 0), ponte = [];
+    let a = vecchia.adesso(ora - 25 * MIN), it = a.cur || a.next;
+    for (let giro = 0; it && giro < 600; giro++) {
+      ponte.push(it);
+      if (it.fine > bersaglio) break;
+      a = vecchia.adesso(it.fine);
+      it = a.cur || a.next;
+    }
+    if (!ponte.length) return null;
+    return { da: ponte[0].ini, dalle: ponte[ponte.length - 1].fine, ponte };
+  }
+
+  return { crea, preparaCambio, parts, muroToEpoch, isVenerdiSanto, PROGRAMMI, NOMI_MUSICA, FADE_MS, hash };
 });

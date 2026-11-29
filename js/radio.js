@@ -27,8 +27,8 @@
   const ENABLED = !!BASE;
   const url = (src) => BASE + src;
 
-  const radio = core.crea(R, V);
-  let skew = 0;                                    // se l'orologio del telefono è sbagliato, ci si regola sull'ora del sito
+  let radio = core.crea(R, V);                     // cambia quando arriva una scaletta nuova (vedi più sotto)
+  let skew = 0;                                   // se l'orologio del telefono è sbagliato, ci si regola sull'ora del sito
   const now = () => Date.now() + skew;
   if (!local) {
     const t0 = Date.now();
@@ -90,7 +90,39 @@
     current = { it, d: nd };
     metadati(it);
   }
+  /* ---------------- La scaletta nuova ----------------
+     Maffy può mandare una scaletta nuova in qualsiasi momento (programma «Scaletta»): la pagina aperta rilegge data/radio.js
+     ogni 30 secondi e la prende da sola. Il brano che sta suonando non si interrompe mai. */
+  let versione = R.generated, inArrivo = null;
+  function applicaScaletta() {
+    if (!inArrivo) return;
+    const nuova = core.crea(inArrivo.dati, V);
+    if (playing && current && !diretta) {
+      const a = nuova.adesso(now());
+      const uguale = a.cur && keyOf(a.cur) === current.d.key;
+      if (!uguale && now() < current.it.fine) return;       // si aspetta la fine di quello che sta suonando
+    }
+    radio = nuova; inArrivo = null;
+    paint(true);
+  }
+  function cercaScaletta() {
+    const s = document.createElement('script');
+    s.src = 'data/radio.js?v=' + Math.floor(Date.now() / 30000);
+    s.onload = () => {
+      s.remove();
+      const n = window.RADIO_DATA;
+      if (n && n.generated && n.generated !== versione && Array.isArray(n.tracks) && n.tracks.length) {
+        versione = n.generated; inArrivo = { dati: n }; applicaScaletta();
+      }
+    };
+    s.onerror = () => s.remove();
+    document.head.appendChild(s);
+  }
+  setTimeout(cercaScaletta, 3000);                 // subito: la pagina potrebbe aver letto una copia vecchia tenuta dal telefono
+  setInterval(cercaScaletta, 30000);
+
   function tick() {
+    if (inArrivo) applicaScaletta();
     if (!playing || diretta) return;
     const t = now(), a = radio.adesso(t), it = a.cur;
     if (!it) { if (current) { current.d.a.pause(); current = null; } return; }
@@ -225,11 +257,13 @@
     if (el.note) el.note.hidden = false;
   }
   paint(true);
-  setInterval(() => paint(false), 1000);
+  setInterval(() => { if (inArrivo && !playing) applicaScaletta(); paint(false); }, 1000);
 
   // per le prove: cosa stanno facendo le due casse
   window.RADIO = {
-    adesso: (t) => radio.adesso(t == null ? now() : t), core: radio,
+    adesso: (t) => radio.adesso(t == null ? now() : t), get core() { return radio; },
+    controllaScaletta: cercaScaletta,
+    versioneScaletta: () => versione,
     ora: () => { if (diretta) return { programma: 'In diretta', titolo: 'Maffy in diretta' }; const a = radio.adesso(now()); return { programma: a.slot.nome, titolo: titoloBrano(a.cur) }; },   // cosa sta andando in onda (per il conteggio)
     orologio: now,                                                       // l'ora del sito (corretta se l'orologio del telefono è sbagliato)
     suona: () => playing,                                                // chi ascolta ha acceso la radio?
